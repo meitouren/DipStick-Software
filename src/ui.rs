@@ -1718,10 +1718,10 @@ impl App {
             .unwrap_or("not connected".into());
         let about = column![
             lbl("ABOUT", c),
-            text("SAA2 DipStick — antenna analyzer screens after HamRadioDude's NanoVNA DipStick, for the S-A-A-2 / NanoVNA V2_2.").size(14).color(c.text),
+            text("DipStick-Software — antenna analyzer screens after HamRadioDude's NanoVNA DipStick, for the S-A-A-2 / NanoVNA V2_2.").size(14).color(c.text),
             text(format!("Device: {dev}")).size(13).color(c.muted),
             text("Protocol: V2 USB binary registers (DiSlord SAA2 firmware has no text console). The VNA shows USB MODE while the app sweeps; S11 = rev0 / fwd0 from CH0.").size(13).color(c.muted),
-            text("Calibration and analysis run on this PC. Power-cycle the VNA to get its own screen back.").size(13).color(c.muted),
+            text("Calibration and analysis run on this PC. DISCONNECT or closing the app returns the VNA to its own screen.").size(13).color(c.muted),
             text(format!("Data folder: {}", crate::storage::data_dir().display())).size(13).color(c.muted),
             text("Keys: ←/→ target or tune step · ↑/↓ band · M mode · S save · Space run/pause").size(13).color(c.muted),
         ]

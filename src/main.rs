@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! SAA2 DipStick — a desktop take on HamRadioDude's NanoVNA DipStick firmware UI,
+//! DipStick-Software — a desktop take on HamRadioDude's NanoVNA DipStick firmware UI,
 //! driving an S-A-A-2 (NanoVNA V2_2) running DiSlord's firmware over USB.
 
 mod analysis;
@@ -27,7 +27,12 @@ fn main() -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|s: &App| theme::iced_theme(s.settings.theme))
-        .window_size(iced::Size::new(1280.0, 860.0))
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 860.0),
+            // Closing is handled in `update` so the VNA can leave USB mode first.
+            exit_on_close_request: false,
+            ..Default::default()
+        })
         .antialiasing(true)
         .run()
 }
@@ -214,6 +219,7 @@ pub enum Message {
     Connect,
     ConnectDemo,
     Disconnect,
+    CloseRequested(iced::window::Id),
     Nav(Screen),
     ToggleHelp,
     SetCalPick(CalPick),
@@ -469,13 +475,14 @@ impl App {
     }
 
     fn title(&self) -> String {
-        format!("SAA2 DipStick — {}", self.screen.title())
+        format!("DipStick-Software — {}", self.screen.title())
     }
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(vna::subscription_stream).map(Message::Worker),
             iced::event::listen_with(key_map),
+            iced::window::close_requests().map(Message::CloseRequested),
         ])
     }
 
@@ -1170,7 +1177,23 @@ impl App {
             ConnectDemo => {
                 self.send(Cmd::ConnectDemo);
             }
-            Disconnect => self.send(Cmd::Disconnect),
+            Disconnect => {
+                vna::ABORT.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.send(Cmd::Disconnect);
+            }
+            CloseRequested(_) => {
+                // Hand the VNA back to its own screen and close the port before exiting.
+                vna::ABORT.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(tx) = &self.cmd {
+                    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+                    if tx.send(Cmd::Shutdown(ack_tx)).is_ok() {
+                        let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(5));
+                    }
+                }
+                self.cmd = None;
+                self.device = None;
+                self.tasks.push(iced::exit());
+            }
             Nav(s) => {
                 if s == Screen::Tune && self.screen != Screen::Tune {
                     self.handle(TuneFromBand);

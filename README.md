@@ -1,4 +1,4 @@
-# SAA2 DipStick
+# DipStick-Software
 
 A Windows desktop antenna analyzer for the **S-A-A-2 / NanoVNA V2_2** running
 **DiSlord's firmware**, with the screens and workflow of HamRadioDude's
@@ -44,7 +44,8 @@ register protocol. The app:
 * clears the FIFO (0x30) and reads 32-byte records with `READFIFO` (0x18),
 * uses S11 = rev0 / fwd0 from port 1 (CH0, the SMA marked **①**).
 
-While the app sweeps, the VNA's own screen shows **USB MODE**. Power-cycle the VNA to get its own UI back.
+While the app sweeps, the VNA's own screen shows **USB MODE**. DISCONNECT, or closing the app, writes
+register 0x26 = 2 (`20 26 02`), which returns the VNA to its normal screen and releases the COM port.
 
 Measured on real hardware:
 * About 10 ms per point: 101 points ≈ 1 s, 201 ≈ 2 s, 1024 ≈ 10.7 s.
@@ -57,12 +58,12 @@ Measured on real hardware:
 You need the [Rust toolchain](https://rustup.rs) (1.92 or newer).
 
 ```powershell
-git clone https://github.com/LanXchester/saa2-dipstick.git
-cd saa2-dipstick
+git clone https://github.com/LanXchester/DipStick-Software.git
+cd DipStick-Software
 cargo run --release
 ```
 
-The program is `target\release\saa2-dipstick.exe`. Settings, calibrations and saved results are kept
+The program is `target\release\DipStick-Software.exe`. Settings, calibrations and saved results are kept
 in `dipstick-data\`, next to the exe.
 
 USB check without the GUI (start MHz, stop MHz, points):

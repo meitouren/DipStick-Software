@@ -1,16 +1,20 @@
 [package]
-name = "saa2-dipstick"
+name = "dipstick-software"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
-default-run = "saa2-dipstick"
+default-run = "DipStick-Software"
 description = "DipStick-style antenna analyzer GUI for the S-A-A-2 (NanoVNA V2_2) running DiSlord firmware"
 authors = ["LanXchester"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/LanXchester/saa2-dipstick"
+repository = "https://github.com/LanXchester/DipStick-Software"
 readme = "README.md"
 keywords = ["nanovna", "vna", "antenna", "ham-radio", "swr"]
 categories = ["science", "gui"]
+
+[[bin]]
+name = "DipStick-Software"
+path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14", features = ["canvas"] }

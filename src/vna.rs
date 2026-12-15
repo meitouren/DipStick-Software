@@ -110,9 +110,25 @@ pub fn guess_port() -> Option<String> {
         })
 }
 
+/// Set by the UI to cut a running sweep short (disconnect / window close).
+pub static ABORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn aborted() -> bool {
+    ABORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Saa2 {
     port: Box<dyn serialport::SerialPort>,
     cfg: Option<(u64, u64, u16)>,
+    /// True once a sweep register was written: the VNA then shows "USB MODE".
+    usb_mode: bool,
+}
+
+impl Drop for Saa2 {
+    /// Always hand the VNA back to its own UI when the connection goes away.
+    fn drop(&mut self) {
+        self.exit_usb_mode();
+    }
 }
 
 impl Saa2 {
@@ -122,7 +138,11 @@ impl Saa2 {
             .open()
             .map_err(|e| format!("Cannot open {name}: {e}"))?;
         let _ = port.write_data_terminal_ready(true);
-        let mut dev = Saa2 { port, cfg: None };
+        let mut dev = Saa2 {
+            port,
+            cfg: None,
+            usb_mode: false,
+        };
         dev.write(&[0u8; 8])?; // NOP x8 to resync the command parser
         std::thread::sleep(Duration::from_millis(50));
         let _ = dev.port.clear(serialport::ClearBuffer::Input);
@@ -187,6 +207,18 @@ impl Saa2 {
         Ok(b[0])
     }
 
+    /// Leaves USB data mode: register 0x26 (dataMode) = 2 makes the V2 firmware
+    /// redraw its normal screen and resume its own sweep (NanoVNA V2 main2.cpp).
+    pub fn exit_usb_mode(&mut self) {
+        if self.usb_mode {
+            let _ = self.write(&[0u8; 8]);
+            let _ = self.write(&[0x20, 0x26, 0x02]);
+            std::thread::sleep(Duration::from_millis(30));
+            self.usb_mode = false;
+            self.cfg = None;
+        }
+    }
+
     fn configure(&mut self, start: u64, step: u64, points: u16) -> Result<(), String> {
         if self.cfg == Some((start, step, points)) {
             return Ok(());
@@ -200,6 +232,7 @@ impl Saa2 {
         cmd.extend_from_slice(&points.to_le_bytes());
         cmd.extend_from_slice(&[0x21, 0x22]);
         cmd.extend_from_slice(&1u16.to_le_bytes());
+        self.usb_mode = true;
         self.write(&cmd)?;
         std::thread::sleep(Duration::from_millis(50));
         self.cfg = Some((start, step, points));
@@ -220,6 +253,9 @@ impl Saa2 {
         let mut budget = 3 * n + 16; // never read forever
         let mut buf = vec![0u8; 255 * 32];
         while missing > 0 && budget > 0 {
+            if aborted() {
+                return Err("Sweep stopped".into());
+            }
             let cnt = missing.min(255).min(budget);
             self.write(&[0x18, 0x30, cnt as u8])?;
             let timeout = Duration::from_secs_f64(0.5 + cnt as f64 * 0.04);
@@ -375,6 +411,8 @@ pub enum Cmd {
     Connect(String),
     ConnectDemo,
     Disconnect,
+    /// Release the VNA (exit USB mode, close the port), acknowledge, and end the worker.
+    Shutdown(std::sync::mpsc::Sender<()>),
     SetDemoLoad(DemoLoad),
     Sweep(SweepReq),
 }
@@ -402,7 +440,11 @@ pub fn worker_loop(
     let mut demo_load = DemoLoad::Antenna;
     while let Ok(cmd) = rx.recv() {
         let ev = match cmd {
-            Cmd::Connect(name) => match Saa2::open(&name) {
+            Cmd::Connect(name) => match {
+                ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
+                drop(std::mem::replace(&mut dev, Dev::None)); // release any previous VNA first
+                Saa2::open(&name)
+            } {
                 Ok((d, info)) => {
                     dev = Dev::Real(d);
                     Some(Event::Connected(info))
@@ -413,6 +455,7 @@ pub fn worker_loop(
                 }
             },
             Cmd::ConnectDemo => {
+                ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
                 let mut d = Demo::new();
                 d.load = demo_load;
                 dev = Dev::Demo(d);
@@ -422,8 +465,14 @@ pub fn worker_loop(
                 }))
             }
             Cmd::Disconnect => {
-                dev = Dev::None;
+                dev = Dev::None; // Drop exits USB mode and closes the port
+                ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
                 Some(Event::Disconnected(None))
+            }
+            Cmd::Shutdown(ack) => {
+                drop(std::mem::replace(&mut dev, Dev::None));
+                let _ = ack.send(());
+                break;
             }
             Cmd::SetDemoLoad(l) => {
                 demo_load = l;
@@ -445,6 +494,10 @@ pub fn worker_loop(
                 let mut acc: Option<RawSweep> = None;
                 let mut err = None;
                 for _ in 0..avg {
+                    if aborted() {
+                        err = Some("Sweep stopped".to_string());
+                        break;
+                    }
                     let r = match &mut dev {
                         Dev::None => Err("Not connected".to_string()),
                         Dev::Real(d) => d.sweep(start, step, points as u16),

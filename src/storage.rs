@@ -145,7 +145,7 @@ pub fn now() -> u64 {
 
 /// Touchstone S1P (RI format, 50 Ω).
 pub fn s1p(freqs: &[f64], g: &[num_complex::Complex64]) -> String {
-    let mut s = String::from("! Exported by SAA2 DipStick\n# HZ S RI R 50\n");
+    let mut s = String::from("! Exported by DipStick-Software\n# HZ S RI R 50\n");
     for (f, v) in freqs.iter().zip(g) {
         s.push_str(&format!("{:.0} {:.9} {:.9}\n", f, v.re, v.im));
     }
