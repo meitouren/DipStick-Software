@@ -117,7 +117,15 @@ fn aborted() -> bool {
     ABORT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// True if Windows still lists the port (a powered-off VNA's port disappears).
+pub fn port_present(name: &str) -> bool {
+    serialport::available_ports()
+        .map(|v| v.iter().any(|p| p.port_name.eq_ignore_ascii_case(name)))
+        .unwrap_or(true)
+}
+
 pub struct Saa2 {
+    pub name: String,
     port: Box<dyn serialport::SerialPort>,
     cfg: Option<(u64, u64, u16)>,
     /// True once a sweep register was written: the VNA then shows "USB MODE".
@@ -139,6 +147,7 @@ impl Saa2 {
             .map_err(|e| format!("Cannot open {name}: {e}"))?;
         let _ = port.write_data_terminal_ready(true);
         let mut dev = Saa2 {
+            name: name.to_string(),
             port,
             cfg: None,
             usb_mode: false,
@@ -205,6 +214,23 @@ impl Saa2 {
         let mut b = [0u8; 1];
         self.read_exact_timeout(&mut b, Duration::from_secs(2))?;
         Ok(b[0])
+    }
+
+    /// Idle check that the VNA is still there. Register reads don't put the VNA into USB mode,
+    /// but to leave its own screen alone a read is only sent once the app already owns it.
+    pub fn health_check(&mut self) -> Result<(), String> {
+        if !port_present(&self.name) {
+            return Err(format!("{} disappeared", self.name));
+        }
+        if self.usb_mode {
+            let _ = self.port.clear(serialport::ClearBuffer::Input);
+            match self.read_reg(0xF0) {
+                Ok(0x02) => {}
+                Ok(v) => return Err(format!("unexpected reply 0x{v:02X}")),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Leaves USB data mode: register 0x26 (dataMode) = 2 makes the V2 firmware
@@ -422,8 +448,19 @@ pub enum Event {
     Ready(std::sync::mpsc::Sender<Cmd>),
     Connected(DeviceInfo),
     Disconnected(Option<String>),
-    Swept { id: u64, data: RawSweep },
-    SweepFailed { id: u64, err: String },
+    /// The VNA stopped answering (powered off / unplugged); the worker now waits for the port.
+    Lost {
+        port: String,
+        reason: String,
+    },
+    Swept {
+        id: u64,
+        data: RawSweep,
+    },
+    SweepFailed {
+        id: u64,
+        err: String,
+    },
 }
 
 enum Dev {
@@ -438,10 +475,46 @@ pub fn worker_loop(
 ) {
     let mut dev = Dev::None;
     let mut demo_load = DemoLoad::Antenna;
-    while let Ok(cmd) = rx.recv() {
+    // Port to reconnect to when it comes back after a power-off.
+    let mut watch: Option<String> = None;
+    let mut timeouts = 0u32;
+    let send = |ev: Event| tx.unbounded_send(ev).is_ok();
+    loop {
+        let cmd = match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(c) => c,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Idle: check the VNA is still there, or look for it coming back.
+                if let Dev::Real(d) = &mut dev {
+                    if let Err(reason) = d.health_check() {
+                        let port = d.name.clone();
+                        dev = Dev::None;
+                        watch = Some(port.clone());
+                        if !send(Event::Lost { port, reason }) {
+                            break;
+                        }
+                    }
+                } else if let (Dev::None, Some(p)) = (&dev, &watch) {
+                    if port_present(p) {
+                        std::thread::sleep(Duration::from_millis(1500)); // let the VNA boot
+                        if let Ok((d, info)) = Saa2::open(p) {
+                            dev = Dev::Real(d);
+                            watch = None;
+                            timeouts = 0;
+                            if !send(Event::Connected(info)) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        };
         let ev = match cmd {
             Cmd::Connect(name) => match {
                 ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
+                watch = None;
+                timeouts = 0;
                 drop(std::mem::replace(&mut dev, Dev::None)); // release any previous VNA first
                 Saa2::open(&name)
             } {
@@ -456,6 +529,7 @@ pub fn worker_loop(
             },
             Cmd::ConnectDemo => {
                 ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
+                watch = None;
                 let mut d = Demo::new();
                 d.load = demo_load;
                 dev = Dev::Demo(d);
@@ -466,6 +540,7 @@ pub fn worker_loop(
             }
             Cmd::Disconnect => {
                 dev = Dev::None; // Drop exits USB mode and closes the port
+                watch = None;
                 ABORT.store(false, std::sync::atomic::Ordering::Relaxed);
                 Some(Event::Disconnected(None))
             }
@@ -521,6 +596,7 @@ pub fn worker_loop(
                 }
                 match (acc, err) {
                     (Some(mut a), None) => {
+                        timeouts = 0;
                         let k = avg as f64;
                         a.s11.iter_mut().for_each(|v| *v /= k);
                         a.s21.iter_mut().for_each(|v| *v /= k);
@@ -530,19 +606,42 @@ pub fn worker_loop(
                         })
                     }
                     (_, Some(e)) => {
-                        // A broken USB link drops the device so the UI can show it.
-                        if e.starts_with("USB") {
+                        // A broken USB link, a vanished port, or two timeouts in a row mean
+                        // the VNA was switched off or unplugged: drop it and wait for it.
+                        let real_port = match &dev {
+                            Dev::Real(d) => Some(d.name.clone()),
+                            _ => None,
+                        };
+                        let lost = match &real_port {
+                            Some(p) if e.starts_with("USB") || !port_present(p) => true,
+                            Some(_)
+                                if e.starts_with("Timeout")
+                                    || e.starts_with("Sweep incomplete") =>
+                            {
+                                timeouts += 1;
+                                timeouts >= 2
+                            }
+                            _ => false,
+                        };
+                        if let (true, Some(port)) = (lost, real_port) {
                             dev = Dev::None;
-                            let _ = tx.unbounded_send(Event::Disconnected(Some(e.clone())));
+                            timeouts = 0;
+                            watch = Some(port.clone());
+                            let _ = send(Event::SweepFailed {
+                                id: req.id,
+                                err: e.clone(),
+                            });
+                            Some(Event::Lost { port, reason: e })
+                        } else {
+                            Some(Event::SweepFailed { id: req.id, err: e })
                         }
-                        Some(Event::SweepFailed { id: req.id, err: e })
                     }
                     _ => None,
                 }
             }
         };
         if let Some(ev) = ev {
-            if tx.unbounded_send(ev).is_err() {
+            if !send(ev) {
                 break;
             }
         }

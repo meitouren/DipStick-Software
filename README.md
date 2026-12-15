@@ -52,6 +52,9 @@ Measured on real hardware:
 * USB data already carries the VNA's own correction, so readings with no app calibration are "rough", not useless.
   Calibrating at the end of your test cable removes the cable and its ripple.
 * The Cypress driver rejects the Windows flush call; the app ignores that error.
+* Power-off / unplug detection: a USB error, COM31 disappearing, or two sweep timeouts in a row.
+  When idle, the app checks every 2 s (port list, plus an ID read once the VNA is in USB mode).
+  It then shows **WAITING FOR COM31** and reconnects by itself when the VNA is switched back on.
 
 ## Build and run
 

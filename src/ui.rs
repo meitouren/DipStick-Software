@@ -269,6 +269,15 @@ impl App {
             }
             r = r.push(space().width(Fill));
             r = r.push(btn("DISCONNECT").on_press(Message::Disconnect));
+        } else if let Some(p) = &self.reconnecting {
+            r = r.push(chip(format!("WAITING FOR {p}"), c.on_accent, c.warn));
+            r = r.push(
+                text("The VNA stopped answering. Switch it on (or plug it back in): it reconnects by itself.")
+                    .size(13)
+                    .color(c.text),
+            );
+            r = r.push(space().width(Fill));
+            r = r.push(btn("STOP WAITING").on_press(Message::Disconnect));
         } else {
             r = r.push(lbl("PORT", c));
             r = r.push(

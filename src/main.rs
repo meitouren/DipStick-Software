@@ -313,6 +313,8 @@ pub struct App {
     pub port: Option<String>,
     pub device: Option<DeviceInfo>,
     pub connecting: bool,
+    /// Port the worker is waiting for after the VNA was switched off or unplugged.
+    pub reconnecting: Option<String>,
     pending: Option<(u64, Purpose)>,
     queued: Option<Purpose>,
     next_id: u64,
@@ -418,6 +420,7 @@ impl App {
             port,
             device: None,
             connecting: false,
+            reconnecting: None,
             pending: None,
             queued: None,
             next_id: 1,
@@ -1117,10 +1120,25 @@ impl App {
                         self.settings.last_port = Some(info.port.clone());
                         self.persist_settings();
                     }
+                    if let Some(p) = self.reconnecting.take() {
+                        self.info(format!("VNA is back on {p}: reconnected, carrying on."));
+                    }
                     self.device = Some(info);
                     self.pending = None;
                     self.live = None;
                     self.meas_cal = self.default_meas_cal();
+                }
+                vna::Event::Lost { port, reason } => {
+                    self.connecting = false;
+                    self.device = None;
+                    self.pending = None;
+                    self.queued = None;
+                    self.cal_busy = None;
+                    self.multi_pos = None;
+                    self.fail(format!(
+                        "VNA lost ({reason}). Switched off or unplugged? Waiting for {port}: it reconnects by itself."
+                    ));
+                    self.reconnecting = Some(port);
                 }
                 vna::Event::Disconnected(err) => {
                     self.connecting = false;
@@ -1166,7 +1184,10 @@ impl App {
                 self.info(format!("{} serial port(s) found.", self.ports.len()));
             }
             PortSelected(p) => self.port = Some(p),
-            Connect => match self.port.clone() {
+            Connect => match {
+                self.reconnecting = None;
+                self.port.clone()
+            } {
                 Some(p) => {
                     self.connecting = true;
                     self.info(format!("Connecting to {p}…"));
@@ -1178,6 +1199,7 @@ impl App {
                 self.send(Cmd::ConnectDemo);
             }
             Disconnect => {
+                self.reconnecting = None;
                 vna::ABORT.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.send(Cmd::Disconnect);
             }
