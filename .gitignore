@@ -1,0 +1,12 @@
+# Build output
+/target/
+
+# Runtime data written next to the exe (settings, calibrations, saved results)
+dipstick-data/
+
+# Editor / OS clutter
+*.swp
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
