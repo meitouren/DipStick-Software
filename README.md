@@ -66,7 +66,7 @@ Measured on real hardware:
 You need the [Rust toolchain](https://rustup.rs) (1.92 or newer).
 
 ```powershell
-git clone https://github.com/LanXchester/DipStick-Software.git
+git clone https://github.com/meitouren/DipStick-Software.git
 cd DipStick-Software
 cargo run --release
 ```
