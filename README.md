@@ -5,6 +5,11 @@ A Windows desktop antenna analyzer for the **S-A-A-2 / NanoVNA V2_2** running
 [NanoVNA-DipStick](https://github.com/HamRadioDude/NanoVNA-DipStick) firmware.
 It is written in Rust with [iced](https://iced.rs).
 
+**Why it exists:** DipStick is a great antenna-tuning UI, but it is firmware for the NanoVNA-H / H4 and
+NanoVNA-F. There is no DipStick for the 2.8" S-A-A-2 (NanoVNA V2_2) running DiSlord's firmware. So this
+project brings DipStick to the PC instead. Plug the SAA2 in over USB and use the same screens on a big
+display, with no reflashing.
+
 ![Antenna Check on LTE 700 with a 4G antenna](docs/antenna-check.jpg)
 
 The VNA does the sweeping. The PC does the calibration and all the DipStick analysis: SWR at your
